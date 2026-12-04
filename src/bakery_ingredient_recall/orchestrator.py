@@ -49,6 +49,15 @@ from bakery_ingredient_recall.shelf_life_fusion import (
     ShelfLifeFusionEngine,
 )
 from bakery_ingredient_recall.storage import FactoryStateRepository
+from bakery_ingredient_recall.transfer_allocation import (
+    AllocationRequest,
+    BatchStock,
+    CandidateChoice,
+    ContentionPolicy,
+    LineDemand,
+    TransferAllocationService,
+    TransferAllocationStore,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,9 +92,22 @@ class BakeryRecallOrchestrator:
         self.paths = paths
         self.repo = FactoryStateRepository(paths.db_path)
         self.ledger = RestockLedgerStore(paths.db_path)
+        self.transfer_store = TransferAllocationStore(paths.db_path)
+        self.allocation_service = TransferAllocationService(
+            self.transfer_store,
+            stock_provider=self._load_batch_stock_catalog,
+        )
         self._weights_cfg = self._read_json(paths.config_dir / "recall_weights.json")
         self._coldchain_cfg = self._read_json(paths.config_dir / "coldchain_rules.json")
         self._cooccur_engine: BasketCooccurEngine | None = None
+
+    def _load_batch_stock_catalog(self) -> dict[str, BatchStock]:
+        """调拨占用的实存事实来源：SQLite 中持久化的原料批次主数据。"""
+        catalog: dict[str, BatchStock] = {}
+        for record in self.repo.load_master_records():
+            stock = BatchStock.from_mapping(record)
+            catalog[stock.batch_id] = stock
+        return catalog
 
     @staticmethod
     def _read_json(file_path: Path) -> dict[str, object]:
@@ -307,6 +329,162 @@ class BakeryRecallOrchestrator:
             "dispatch_receipt": receipt.to_dict(),
             "cooccur_telemetry": cooccur_engine.telemetry().to_dict(),
         }
+
+    # ------------------------------------------------------------------ M8 调拨清单
+
+    def allocate_transfer_list(
+        self,
+        *,
+        order_id: str,
+        store_id: str,
+        lines: Sequence[RawShortageItem | Mapping[str, object]],
+        top_k: int = 5,
+        idempotency_key: str = "",
+        auto_adjudicate: bool = True,
+    ) -> dict[str, object]:
+        """跑多路召回 -> 把融合排序结果落成库房可照单拣货的调拨清单并占用批次。
+
+        同一缺口单（order_id + demand_digest）超时重试时，分配服务直接回放当前
+        回执，不重复占货；争抢同一批次时由裁定服务决定保留原回执还是换批。
+        """
+        demand_summary = normalize_shortage_order(order_id, store_id, lines)
+        digest = demand_summary.demand_digest
+
+        existing = self.transfer_store.find_current(order_id, digest)
+        if existing is not None and existing.status != "CANCELLED":
+            return {
+                "ok": True,
+                "replayed": True,
+                "transfer_receipt": existing.to_dict(),
+                "adjudication": (
+                    existing.adjudication.to_dict() if existing.adjudication else None
+                ),
+                "demand_summary": demand_summary.to_dict(),
+                "dispatch_receipt": None,
+            }
+
+        recall_result = self.process_shortage_order(
+            order_id=order_id,
+            store_id=store_id,
+            lines=lines,
+            top_k=top_k,
+        )
+        demand_doc = recall_result["demand_summary"]
+        dispatch_doc = recall_result["dispatch_receipt"]
+        assert isinstance(demand_doc, dict) and isinstance(dispatch_doc, dict)
+
+        demand_lines = demand_doc.get("lines", [])
+        plan_lines = dispatch_doc.get("plan_lines", [])
+        if not isinstance(demand_lines, list) or not isinstance(plan_lines, list):
+            raise RuntimeError("Recall result shape invalid: missing lines/plan_lines")
+
+        line_demands: list[LineDemand] = []
+        for demand_line, plan_line in zip(demand_lines, plan_lines):
+            if not isinstance(demand_line, Mapping) or not isinstance(plan_line, Mapping):
+                continue
+            quantity_spec = demand_line.get("quantity", {})
+            if not isinstance(quantity_spec, Mapping):
+                continue
+            canonical_value = str(quantity_spec.get("canonical_value", "0"))
+            canonical_unit = str(quantity_spec.get("canonical_unit", ""))
+            raw_candidates = plan_line.get("top_candidates", [])
+            candidates = tuple(
+                CandidateChoice.from_mapping(candidate)
+                for candidate in raw_candidates
+                if isinstance(candidate, Mapping)
+            )
+            line_demands.append(
+                LineDemand(
+                    line_no=int(demand_line.get("line_no", 0)),
+                    query_text=str(demand_line.get("normalized_query", "")),
+                    quantity=Decimal(canonical_value),
+                    unit=canonical_unit,
+                    candidates=candidates,
+                )
+            )
+
+        request = AllocationRequest(
+            order_id=order_id,
+            store_id=store_id,
+            lines=tuple(line_demands),
+            demand_digest=digest,
+            idempotency_key=idempotency_key,
+            source_dispatch_id=str(dispatch_doc.get("dispatch_id", "")),
+            blacklist_revision=int(dispatch_doc.get("blacklist_revision", 0) or 0),
+            policy_hash=str(dispatch_doc.get("fusion_policy_hash", "")),
+            operator="orchestrator",
+        )
+        outcome = self.allocation_service.allocate(
+            request,
+            contention_policy=(
+                ContentionPolicy.ADJUDICATE if auto_adjudicate else ContentionPolicy.REJECT
+            ),
+        )
+        return {
+            "ok": True,
+            "replayed": outcome.replayed,
+            "transfer_receipt": outcome.receipt.to_dict(),
+            "adjudication": (
+                outcome.adjudication.to_dict() if outcome.adjudication else None
+            ),
+            "contention": dict(outcome.contention_report) if outcome.contention_report else {},
+            "demand_summary": demand_doc,
+            "dispatch_receipt": dispatch_doc,
+        }
+
+    def start_transfer_picking(
+        self, receipt_id: str, *, operator: str = "warehouse_picker"
+    ) -> dict[str, object]:
+        receipt = self.allocation_service.start_picking(receipt_id, operator=operator)
+        return {"ok": True, "transfer_receipt": receipt.to_dict()}
+
+    def confirm_transfer_picked(
+        self, receipt_id: str, *, operator: str = "warehouse_picker"
+    ) -> dict[str, object]:
+        receipt = self.allocation_service.confirm_picked(receipt_id, operator=operator)
+        return {"ok": True, "transfer_receipt": receipt.to_dict()}
+
+    def adjudicate_transfer(
+        self,
+        receipt_id: str,
+        *,
+        batch_id: str = "",
+        dry_run: bool = False,
+        operator: str = "dispatcher",
+    ) -> dict[str, object]:
+        verdict, new_receipt = self.allocation_service.adjudicate_receipt(
+            receipt_id,
+            batch_id=batch_id,
+            dry_run=dry_run,
+            operator=operator,
+        )
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "adjudication": verdict.to_dict(),
+            "transfer_receipt": new_receipt.to_dict() if new_receipt is not None else None,
+        }
+
+    def get_transfer_receipt(self, receipt_id: str) -> dict[str, object] | None:
+        receipt = self.allocation_service.get_receipt(receipt_id)
+        return receipt.to_dict() if receipt is not None else None
+
+    def list_transfer_receipts(
+        self, *, limit: int = 20, order_id: str = ""
+    ) -> list[dict[str, object]]:
+        return [
+            receipt.to_dict()
+            for receipt in self.allocation_service.list_receipts(limit=limit, order_id=order_id)
+        ]
+
+    def transfer_occupancy(self, batch_id: str = "") -> list[dict[str, object]]:
+        rows = self.allocation_service.occupancy_rows()
+        if batch_id:
+            rows = [row for row in rows if row.batch_id == batch_id]
+        return [row.to_dict() for row in rows]
+
+    def transfer_events(self, receipt_id: str) -> list[dict[str, object]]:
+        return self.allocation_service.events(receipt_id)
 
     def update_blacklist(
         self,

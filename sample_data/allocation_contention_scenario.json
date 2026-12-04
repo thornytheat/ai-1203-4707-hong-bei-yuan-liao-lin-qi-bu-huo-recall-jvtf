@@ -1,0 +1,88 @@
+{
+  "scenario_id": "CONTENTION-NEAR-EXPIRY-01",
+  "title": "两单争抢唯一临期批：可替代回执换批，唯一货源留给不可替代单",
+  "created_for": "transfer_allocation M8 adjudication",
+  "description": "A 店回执在先、尚未开始拣货，其召回排序中除临期批 LOT-NEAR-BUTTER-38H 外还有库存充足的新到批 LOT-FRESH-BUTTER-54H，换批即可开工；B 店工艺锁定高熔点乳酸卷油，融合排序后唯一可配发批次就是这批 38 小时临期油（其余候选被禁配/无产能）。服务裁定 A 换批并原子作废旧回执，B 接管临期批；库房再拿旧回执拣货会被 RECEIPT_SUPERSEDED 拒绝并得到新回执号。",
+  "stock_batches": [
+    {
+      "batch_id": "LOT-NEAR-BUTTER-38H",
+      "sku_id": "ING-BUTTER-84C",
+      "name": "诺曼底乳酸发酵卷油84%（38h临期）",
+      "base_unit": "g",
+      "available_qty": "2000.000",
+      "remaining_shelf_hours": 38,
+      "storage_zone": "CHILLED_2_6C"
+    },
+    {
+      "batch_id": "LOT-FRESH-BUTTER-54H",
+      "sku_id": "ING-BUTTER-84A",
+      "name": "法式发酵片状黄油84%（新到批）",
+      "base_unit": "g",
+      "available_qty": "42000.000",
+      "remaining_shelf_hours": 54,
+      "storage_zone": "CHILLED_2_6C"
+    },
+    {
+      "batch_id": "LOT-ALT-BUTTER-72H",
+      "sku_id": "ING-BUTTER-82B",
+      "name": "新西兰无盐块状黄油82%",
+      "base_unit": "g",
+      "available_qty": "36500.000",
+      "remaining_shelf_hours": 72,
+      "storage_zone": "CHILLED_2_6C"
+    }
+  ],
+  "orders": [
+    {
+      "order_id": "REQ-A-SUBSTITUTABLE",
+      "store_id": "STORE-A-JINGAN",
+      "demand_digest": "scenario-a-substitutable-digest",
+      "note": "A 店早班可颂补料；FEFO 加权后 38h 临期批排在第 1，54h 新到 84% 批第 2 且库存充足，换批不影响开工。",
+      "lines": [
+        {
+          "line_no": 1,
+          "query_text": "发酵片油 开酥黄油 84% 早班补料",
+          "quantity": "1500",
+          "unit": "g",
+          "candidates": [
+            {"batch_id": "LOT-NEAR-BUTTER-38H", "rank": 1, "score": 0.912, "remaining_shelf_hours": 38, "unit": "g"},
+            {"batch_id": "LOT-FRESH-BUTTER-54H", "rank": 2, "score": 0.881, "remaining_shelf_hours": 54, "unit": "g"},
+            {"batch_id": "LOT-ALT-BUTTER-72H", "rank": 3, "score": 0.706, "remaining_shelf_hours": 72, "unit": "g"}
+          ]
+        }
+      ]
+    },
+    {
+      "order_id": "REQ-B-NEAR-ONLY",
+      "store_id": "STORE-B-XIHU",
+      "demand_digest": "scenario-b-near-only-digest",
+      "note": "B 店巴斯克/可颂工艺锁定高熔点乳酸卷油；多路召回经冷链禁配与产能过滤后，唯一候选即 38h 临期批，必须拿到该批才能开工。",
+      "lines": [
+        {
+          "line_no": 1,
+          "query_text": "诺曼底乳酸发酵卷油 高熔点 可颂开酥",
+          "quantity": "1000",
+          "unit": "g",
+          "candidates": [
+            {"batch_id": "LOT-NEAR-BUTTER-38H", "rank": 1, "score": 0.953, "remaining_shelf_hours": 38, "unit": "g"}
+          ]
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "a_first_receipt_batch": "LOT-NEAR-BUTTER-38H",
+    "a_first_qty": "1500.000",
+    "b_qty": "1000.000",
+    "contested_available": "2000.000",
+    "after_adjudication": {
+      "verdict": "SWITCH_BATCH",
+      "a_current_batch": "LOT-FRESH-BUTTER-54H",
+      "a_current_qty": "1500.000",
+      "b_batch": "LOT-NEAR-BUTTER-38H",
+      "near_occupied": "1000.000",
+      "fresh_occupied": "1500.000",
+      "old_a_receipt_status": "SUPERSEDED"
+    }
+  }
+}

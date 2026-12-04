@@ -42,7 +42,7 @@
 
 ## 2. SQLite WAL 持久化表结构
 
-数据库启用 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA foreign_keys=ON`，包含 6 张表：
+数据库启用 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA foreign_keys=ON`，召回台账部分包含 6 张表：
 
 1. `ingredient_batches`：持久化原料批次主数据、温区、剩余效期与累计超温时长。
 2. `blacklist_state`：单行表（`singleton_id = 1`），保存当前生效黑名单 `revision` 与条目 JSON，在 `BEGIN IMMEDIATE` 事务中执行 `WHERE singleton_id = 1 AND revision = ?` 条件更新。
@@ -50,6 +50,14 @@
 4. `restock_dispatches`：补货调度台账主表，记录 `dispatch_id`、`order_id`、`demand_digest`、`blacklist_revision`、`blacklist_digest`、`batch_expiry_digest`、`fusion_policy_hash` 与完整回执 JSON。
 5. `restock_blocked_log`：外键关联 `restock_dispatches`，留存每次调度拦截的禁配批次与原因码。
 6. `blacklist_audit_snapshots`：按 `revision` 主键保留历次黑名单版本快照用于审计追溯。
+
+### 2.1 M8 调拨清单与占用裁定表（`transfer_allocation`，与上表同库）
+
+7. `transfer_receipts`：调拨拣货回执主表，`receipt_id` 主键，含 `order_id`、`demand_digest`、`receipt_version`（换批加 1）、`status`（`ISSUED/PICKING/PICKED/SUPERSEDED/CANCELLED`）、`supersedes_receipt_id`、`superseded_by_receipt_id`、`adjudication_json` 与完整信封 `payload_json`（回执 + 原始请求快照）；`idempotency_key` 上有部分唯一索引。
+8. `transfer_allocations`：回执下的批次分配行（库房拣货行），记录 `allocation_id`、`receipt_id`、`line_no`、`pick_seq`（FEFO 拣货序）、`batch_id`、`unit`、`qty_decimal`（三位小数字符串，Decimal 求和）、排序位次/得分/效期与行状态（`RESERVED/PICK_LOCKED/PICKED/SUPERSEDED/RELEASED`），外键级联删除。
+9. `transfer_order_pointer`：`(order_id, demand_digest)` 主键，指向该缺口单当前生效回执；换批切刀在同一事务内更新。
+10. `transfer_order_guard`：`(order_id, demand_digest)` 首写守卫表，主键冲突即说明同一缺口单已有首版回执，并发/超时重试据此回放，绝不二次占货。
+11. `transfer_events`：回执生命周期与裁定审计事件（`TRANSFER_ISSUED`、`PICK_STARTED`、`PICK_CONFIRMED`、`RECEIPT_SUPERSEDED`、`ADJUDICATION_SWITCH`、`RECEIPT_CANCELLED`）。
 
 ## 3. 核心业务不变量与对账规则
 
@@ -59,6 +67,10 @@
 4. **融合尺度不变性**：将任一召回通道原始得分同乘任意正常数 `C > 0`，校准后的候选排序顺序与得分严格保持不变。
 5. **批推理一致性**：对同一查询向量执行单条推理与混长动态 Padding 拼批推理，余弦相似度、对数配分函数与 Softmax 概率差值均 `< 1e-6`。
 6. **快照原子性与完整性**：导出快照先写入同目录临时文件并执行 `fsync`，再通过 `os.replace` 原子切换，读取校验时重算 `body` 的 SHA-256 与 `snapshot_sha256` 比对一致。
+7. **批次占用不超实存（并发强一致）**：任一时刻，批次 `batch_id` 上状态属于 `RESERVED/PICK_LOCKED/PICKED` 的分配行 `qty_decimal` 用 `Decimal` 精确求和记为 `occupied`；签发/换批事务在 `BEGIN IMMEDIATE` 内重算占用并校验 `occupied + 本事务新增 <= available_qty`，超限抛 `INSUFFICIENT_STOCK` 并整体回滚。多线程/多进程并发抢同一批时由 SQLite 写锁串行化，成功占用合计恒不超过实存（测试含 2 线程 800+800 抢 1000 与 8 线程 300 抢 1000 两组）。
+8. **缺口单重试幂等**：幂等作用域为 `(order_id, demand_digest)`（需求摘要由归一化行的数量/单位/候选批次规范化哈希得到）。同一缺口单超时重试直接回放 `transfer_order_pointer` 指向的当前回执（含换批后的新版本），不新增分配行、不增加占用；并发相同重试由 `transfer_order_guard` 主键兜底，仅一个事务首写成功，其余回放同一回执。
+9. **拣货冻结**：回执 `ISSUED -> PICKING`（库房开始拣货）后，其分配行全部转为 `PICK_LOCKED`，批次与数量不可再转给其他缺口单；`PICKING/PICKED` 回执上的换批/取消/转批请求一律抛 `PICK_ALREADY_STARTED`（HTTP 409 / CLI 退出码 3）。重复 `pick-start`/`pick-confirm` 幂等且不重复写事件。
+10. **保留/换批裁定与失效回执拦截**：争抢同一争议批时，服务按“持有方状态 + 替代可行性 + 竞争单是否依赖该批”裁定：持有方已拣货则 `KEEP_ORIGINAL`（原因 `HOLDER_PICK_LOCKED`）；持有方 `ISSUED` 且存在等量可行替代批、而竞争单脱离该批无法满足时裁定 `SWITCH_BATCH`，在单事务内完成旧回执 `SUPERSEDED`（旧行置 `SUPERSEDED` 释放占用）、新回执版本签发（替代批新占用）、指针切换与双侧审计事件。旧回执一旦作废，库房对其调用 `pick-start` 必返回 `RECEIPT_SUPERSEDED`（HTTP 409）并在 `details.current_receipt_id` 给出新回执号，杜绝照失效回执拣错货。
 
 ## 4. 错误码约定
 
@@ -71,4 +83,13 @@
 | `COOCCUR_GRAPH_CYCLE` | 原料推导图存在环路依赖 | 400 |
 | `STALE_CACHE_REJECTED` | 尝试加载与当前摘要不匹配的过期缓存 | 400 |
 | `CONFLICT_STALE_REVISION` | 黑名单更新携带陈旧版本号 | 409 |
+| `INSUFFICIENT_STOCK` | 批次 active 占用 + 本单数量超过实存 | 409 |
+| `BATCH_CONTENTION` | 两单争抢同一批次且裁定无法安全换批（含持有方无替代/已拣货） | 409 |
+| `RECEIPT_SUPERSEDED` | 对已被换批作废的旧回执发起拣货等操作，响应带 `current_receipt_id` | 409 |
+| `PICK_ALREADY_STARTED` | 回执已开始拣货，仍尝试换批/取消/转批 | 409 |
+| `TRANSFER_RECEIPT_NOT_FOUND` | 调拨回执不存在 | 404 |
+| `UNKNOWN_BATCH` | 排序候选批次不在当前实存目录 | 400 |
+| `ALLOCATION_UNIT_MISMATCH` | 候选/库存单位量纲契约不一致 | 400 |
+| `INVALID_ALLOCATION_QUANTITY` | 调拨数量缺失、非有限值、零或负 | 400 |
+| `ADJUDICATION_BLOCKED` | 裁定多轮仍未收敛或请求快照缺失 | 409 |
 | `ROUTE_NOT_FOUND` | 请求未定义路径 | 404 |

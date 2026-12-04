@@ -12,6 +12,7 @@ from bakery_ingredient_recall.coldchain_ban_gate import BanGateError, StaleRevis
 from bakery_ingredient_recall.orchestrator import BakeryRecallOrchestrator, ServicePaths
 from bakery_ingredient_recall.recipe_vector_recall import VectorRecallError
 from bakery_ingredient_recall.restock_ledger import LedgerError
+from bakery_ingredient_recall.transfer_allocation import AllocationError
 
 
 class BakeryApiApplication:
@@ -25,6 +26,12 @@ class BakeryApiApplication:
             ("POST", "/api/v1/recall"): self._handle_recall,
             ("POST", "/api/v1/blacklist/update"): self._handle_blacklist_update,
             ("POST", "/api/v1/dirty-check"): self._handle_dirty_check,
+            ("GET", "/api/v1/allocations"): self._handle_list_allocations,
+            ("POST", "/api/v1/allocations"): self._handle_allocate,
+            ("POST", "/api/v1/allocations/pick-start"): self._handle_pick_start,
+            ("POST", "/api/v1/allocations/pick-confirm"): self._handle_pick_confirm,
+            ("POST", "/api/v1/allocations/adjudicate"): self._handle_adjudicate,
+            ("GET", "/api/v1/occupancy"): self._handle_occupancy,
         }
 
     def route_catalog(self) -> list[dict[str, str]]:
@@ -56,6 +63,8 @@ class BakeryApiApplication:
             return HTTPStatus.BAD_REQUEST, {"ok": False, **exc.to_dict()}
         except LedgerError as exc:
             return HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, **exc.to_dict()}
+        except AllocationError as exc:
+            return exc.http_status, {"ok": False, **exc.to_dict()}
 
     def _handle_healthz(
         self,
@@ -152,6 +161,126 @@ class BakeryApiApplication:
         _query: dict[str, list[str]],
     ) -> tuple[int, dict[str, object]]:
         return HTTPStatus.OK, {"ok": True, **self.orchestrator.run_dirty_diagnostics()}
+
+    def _handle_allocate(
+        self,
+        body: dict[str, object],
+        _query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        order_id = str(body.get("order_id", "API-ALLOC-ORDER-01")).strip()
+        store_id = str(body.get("store_id", "STORE-API")).strip()
+        lines = body.get("lines")
+        if not isinstance(lines, list) or not lines:
+            return HTTPStatus.BAD_REQUEST, {
+                "ok": False,
+                "error_code": "MISSING_LINES",
+                "message": "Request body must provide a non-empty 'lines' array",
+            }
+        top_k = int(body.get("top_k", 5))
+        idempotency_key = str(body.get("idempotency_key", "")).strip()
+        auto_adjudicate = bool(body.get("auto_adjudicate", True))
+        contention_policy = body.get("contention_policy")
+        if isinstance(contention_policy, str) and contention_policy:
+            auto_adjudicate = contention_policy.upper() == "ADJUDICATE"
+        result = self.orchestrator.allocate_transfer_list(
+            order_id=order_id,
+            store_id=store_id,
+            lines=lines,
+            top_k=top_k,
+            idempotency_key=idempotency_key,
+            auto_adjudicate=auto_adjudicate,
+        )
+        return HTTPStatus.OK, result
+
+    def _handle_list_allocations(
+        self,
+        _body: dict[str, object],
+        query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        receipt_id = query.get("receipt_id", [""])[0].strip()
+        if receipt_id:
+            receipt = self.orchestrator.get_transfer_receipt(receipt_id)
+            if receipt is None:
+                raise AllocationError(
+                    "TRANSFER_RECEIPT_NOT_FOUND",
+                    f"Transfer receipt not found: {receipt_id}",
+                    details={"receipt_id": receipt_id},
+                    http_status=404,
+                )
+            events = self.orchestrator.transfer_events(receipt_id)
+            return HTTPStatus.OK, {"ok": True, "transfer_receipt": receipt, "events": events}
+        limit_raw = query.get("limit", ["20"])[0]
+        limit = max(1, min(100, int(limit_raw))) if limit_raw.isdigit() else 20
+        order_id = query.get("order_id", [""])[0].strip()
+        receipts = self.orchestrator.list_transfer_receipts(limit=limit, order_id=order_id)
+        return HTTPStatus.OK, {"ok": True, "transfer_receipts": receipts}
+
+    def _handle_pick_start(
+        self,
+        body: dict[str, object],
+        _query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        receipt_id = str(body.get("receipt_id", "")).strip()
+        if not receipt_id:
+            return HTTPStatus.BAD_REQUEST, {
+                "ok": False,
+                "error_code": "MISSING_RECEIPT_ID",
+                "message": "receipt_id is required",
+            }
+        operator = str(body.get("operator", "warehouse_picker"))
+        return HTTPStatus.OK, self.orchestrator.start_transfer_picking(
+            receipt_id, operator=operator
+        )
+
+    def _handle_pick_confirm(
+        self,
+        body: dict[str, object],
+        _query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        receipt_id = str(body.get("receipt_id", "")).strip()
+        if not receipt_id:
+            return HTTPStatus.BAD_REQUEST, {
+                "ok": False,
+                "error_code": "MISSING_RECEIPT_ID",
+                "message": "receipt_id is required",
+            }
+        operator = str(body.get("operator", "warehouse_picker"))
+        return HTTPStatus.OK, self.orchestrator.confirm_transfer_picked(
+            receipt_id, operator=operator
+        )
+
+    def _handle_adjudicate(
+        self,
+        body: dict[str, object],
+        _query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        receipt_id = str(body.get("receipt_id", "")).strip()
+        if not receipt_id:
+            return HTTPStatus.BAD_REQUEST, {
+                "ok": False,
+                "error_code": "MISSING_RECEIPT_ID",
+                "message": "receipt_id is required",
+            }
+        batch_id = str(body.get("batch_id", "")).strip()
+        dry_run = bool(body.get("dry_run", False))
+        operator = str(body.get("operator", "dispatcher"))
+        return HTTPStatus.OK, self.orchestrator.adjudicate_transfer(
+            receipt_id,
+            batch_id=batch_id,
+            dry_run=dry_run,
+            operator=operator,
+        )
+
+    def _handle_occupancy(
+        self,
+        _body: dict[str, object],
+        query: dict[str, list[str]],
+    ) -> tuple[int, dict[str, object]]:
+        batch_id = query.get("batch_id", [""])[0].strip()
+        return HTTPStatus.OK, {
+            "ok": True,
+            "occupancy": self.orchestrator.transfer_occupancy(batch_id=batch_id),
+        }
 
 
 def build_http_server(
