@@ -1,0 +1,30 @@
+{
+  "rule_set_version": "cc-2026.11",
+  "storage_zones": {
+    "CHILLED_2_6C": {
+      "min_temp_c": 2.0,
+      "max_temp_c": 6.0,
+      "max_excursion_minutes": 45,
+      "min_remaining_shelf_hours": 24
+    },
+    "FROZEN_M18C": {
+      "min_temp_c": -22.0,
+      "max_temp_c": -16.0,
+      "max_excursion_minutes": 30,
+      "min_remaining_shelf_hours": 48
+    },
+    "COOL_DRY_15_20C": {
+      "min_temp_c": 12.0,
+      "max_temp_c": 22.0,
+      "max_excursion_minutes": 180,
+      "min_remaining_shelf_hours": 36
+    }
+  },
+  "hard_block_reasons": [
+    "COLDCHAIN_EXCURSION",
+    "SHELF_LIFE_BELOW_SAFETY_FLOOR",
+    "MICROBIAL_HOLD",
+    "ALLERGEN_CROSS_CONTAMINATION",
+    "SUPPLIER_RECALL"
+  ]
+}

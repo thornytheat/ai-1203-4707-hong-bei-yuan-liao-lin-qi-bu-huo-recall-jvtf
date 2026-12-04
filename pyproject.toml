@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bakery-ingredient-recall"
+version = "0.1.0"
+description = "Central bakery near-expiry ingredient multi-channel recall and cold-chain ban linkage engine"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+bakery-recall = "bakery_ingredient_recall.commands:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

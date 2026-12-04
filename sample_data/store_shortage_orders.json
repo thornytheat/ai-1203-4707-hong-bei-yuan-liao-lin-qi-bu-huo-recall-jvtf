@@ -1,0 +1,68 @@
+[
+  {
+    "order_id": "REQ-SH01-20261203-01",
+    "store_id": "STORE-SH-JINGAN",
+    "dispatcher": "陈敏",
+    "priority": "URGENT_NEAR_EXPIRY",
+    "notes": "早班可颂与生乳卷补货，要求优先调拨48小时内临期安全批次",
+    "lines": [
+      {
+        "line_no": 1,
+        "query_text": "发酵片油 开酥黄油 84%",
+        "quantity": "12.5",
+        "unit": "kg",
+        "anchor_sku": "ING-BUTTER-84A",
+        "target_vector": [0.84, 0.14, 0.01, 0.01, 0.80, 0.90, 0.35, 0.00]
+      },
+      {
+        "line_no": 2,
+        "query_text": "发酵片状黄油 补单尾数",
+        "quantity": "750",
+        "unit": "g",
+        "anchor_sku": "ING-BUTTER-84A",
+        "target_vector": [0.84, 0.14, 0.01, 0.01, 0.80, 0.90, 0.35, 0.00]
+      },
+      {
+        "line_no": 3,
+        "query_text": "动物淡奶油 裱花打发 稀奶油",
+        "quantity": "18",
+        "unit": "L",
+        "anchor_sku": "ING-CREAM-35A",
+        "target_vector": [0.36, 0.57, 0.03, 0.04, 0.28, 0.95, 0.95, 0.00]
+      },
+      {
+        "line_no": 4,
+        "query_text": "稀奶油 试产小单",
+        "quantity": "500",
+        "unit": "mL",
+        "anchor_sku": "ING-CREAM-35A",
+        "target_vector": [0.36, 0.57, 0.03, 0.04, 0.28, 0.95, 0.95, 0.00]
+      }
+    ]
+  },
+  {
+    "order_id": "REQ-HZ02-20261203-02",
+    "store_id": "STORE-HZ-XIHU",
+    "dispatcher": "林周",
+    "priority": "STANDARD",
+    "notes": "巴斯克乳酪蛋糕与抹茶慕斯午间补料",
+    "lines": [
+      {
+        "line_no": 1,
+        "query_text": "巴斯克 奶油奶酪 芝士",
+        "quantity": "6.25",
+        "unit": "kg",
+        "anchor_sku": "ING-CHEESE-CR",
+        "target_vector": [0.33, 0.54, 0.07, 0.04, 0.68, 0.91, 0.62, 0.00]
+      },
+      {
+        "line_no": 2,
+        "query_text": "宇治抹茶 慕斯 茶粉",
+        "quantity": "1200",
+        "unit": "g",
+        "anchor_sku": "ING-MATCHA-UJI",
+        "target_vector": [0.04, 0.05, 0.24, 0.03, 0.55, 0.85, 0.15, 0.92]
+      }
+    ]
+  }
+]

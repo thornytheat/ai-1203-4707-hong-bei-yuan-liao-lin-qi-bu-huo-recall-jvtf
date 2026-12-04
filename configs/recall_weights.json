@@ -1,0 +1,46 @@
+{
+  "policy_id": "bakery-fusion-v2",
+  "bm25": {
+    "k1": 1.4,
+    "b": 0.72,
+    "field_boosts": {
+      "name": 3.0,
+      "aliases": 2.2,
+      "category": 1.4,
+      "craft_tags": 1.8
+    }
+  },
+  "vector": {
+    "temperature": 1.25,
+    "feature_names": [
+      "butterfat_pct",
+      "moisture_pct",
+      "protein_pct",
+      "sugar_pct",
+      "bake_temp_tol",
+      "cold_sensitivity",
+      "whip_stability",
+      "cocoa_tea_solids"
+    ],
+    "top_k": 15
+  },
+  "cooccur": {
+    "min_support": 2,
+    "max_hops": 2,
+    "hop_decay": 0.55,
+    "pmi_floor": 0.05
+  },
+  "fusion": {
+    "rrf_k": 30,
+    "channel_weights": {
+      "bm25": 0.42,
+      "vector": 0.34,
+      "cooccur": 0.24
+    },
+    "ips_eta": 0.65,
+    "ips_min_propensity": 0.12,
+    "quantile_blend": 0.35,
+    "fefo_urgency_weight": 0.18,
+    "fefo_window_hours": 168
+  }
+}

@@ -1,0 +1,20 @@
+services:
+  bakery-recall-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18326:8000"
+    environment:
+      BAKERY_RECALL_HOST: "0.0.0.0"
+      BAKERY_RECALL_PORT: "8000"
+      BAKERY_RECALL_DB: "/app/data/restock_state.db"
+      BAKERY_RECALL_DATA_DIR: "/app/sample_data"
+      BAKERY_RECALL_CONFIG_DIR: "/app/configs"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

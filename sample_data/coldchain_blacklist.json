@@ -1,0 +1,23 @@
+{
+  "revision": 3,
+  "updated_at": "2026-12-03T06:30:00Z",
+  "updated_by": "qa_coldchain_supervisor",
+  "entries": [
+    {
+      "batch_id": "LOT-20261202-B09",
+      "sku_id": "ING-BUTTER-82B",
+      "reason_code": "COLDCHAIN_EXCURSION",
+      "detail": "冷藏干线车厢温控报警超限65分钟，最高达9.8°C，禁止配发门店",
+      "severity": "HARD_BLOCK",
+      "effective_until": "2026-12-10T00:00:00Z"
+    },
+    {
+      "batch_id": "LOT-20261201-C12",
+      "sku_id": "ING-CREAM-38B",
+      "reason_code": "SHELF_LIFE_BELOW_SAFETY_FLOOR",
+      "detail": "剩余效期仅14小时，低于冷链乳品24小时配送红线，强制拦截",
+      "severity": "HARD_BLOCK",
+      "effective_until": "2026-12-05T00:00:00Z"
+    }
+  ]
+}
